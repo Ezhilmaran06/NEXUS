@@ -15,11 +15,15 @@ const ActivityLog = require('../models/ActivityLog');
 const Notification = require('../models/Notification');
 
 let adminToken;
+let adminUserId;
+let devopsToken;
+let developerToken;
 let viewerToken;
 let registeredUserId;
 let createdServiceId;
 let createdIncidentId;
 let createdDeploymentId;
+let rollbackDeploymentId;
 let existingServiceId;
 
 test.before(async () => {
@@ -34,6 +38,9 @@ test.after(async () => {
   if (createdIncidentId) {
     await Comment.deleteMany({ incident: createdIncidentId });
     await Incident.findByIdAndDelete(createdIncidentId);
+  }
+  if (rollbackDeploymentId) {
+    await Deployment.findByIdAndDelete(rollbackDeploymentId);
   }
   if (createdDeploymentId) {
     await Deployment.findByIdAndDelete(createdDeploymentId);
@@ -80,7 +87,22 @@ test('Auth register, login, and role restriction work end-to-end', async () => {
   });
   assert.equal(adminLogin.status, 200);
   adminToken = adminLogin.body.data.token;
+  adminUserId = adminLogin.body.data.user.id;
   assert.ok(adminToken);
+
+  const devopsLogin = await request(app).post('/api/auth/login').send({
+    email: 'devops@nexus.dev',
+    password: 'Password123!',
+  });
+  assert.equal(devopsLogin.status, 200);
+  devopsToken = devopsLogin.body.data.token;
+
+  const devLogin = await request(app).post('/api/auth/login').send({
+    email: 'developer@nexus.dev',
+    password: 'Password123!',
+  });
+  assert.equal(devLogin.status, 200);
+  developerToken = devLogin.body.data.token;
 
   const viewerLogin = await request(app).post('/api/auth/login').send({
     email: 'viewer@nexus.dev',
@@ -217,6 +239,87 @@ test('Deployments create and pipeline stage update', async () => {
   assert.equal(updateRes.status, 200);
   assert.equal(updateRes.body.data.status, 'Successful');
   assert.ok(updateRes.body.data.stages.every((st) => st.status === 'Complete'));
+
+  const rollbackRes = await request(app)
+    .post(`/api/deployments/${createdDeploymentId}/rollback`)
+    .set('Authorization', `Bearer ${devopsToken}`);
+  assert.equal(rollbackRes.status, 201);
+  rollbackDeploymentId = rollbackRes.body.data._id;
+  assert.equal(rollbackRes.body.data.status, 'Successful');
+  assert.equal(String(rollbackRes.body.data.rollbackOf._id), createdDeploymentId);
+});
+
+test('RBAC boundaries for DevOps Engineer and Developer, Team last-Admin guard, and Settings', async () => {
+  // Developer can create incidents, cannot create services or deployments
+  const devSvcRes = await request(app)
+    .post('/api/services')
+    .set('Authorization', `Bearer ${developerToken}`)
+    .send({ name: 'Dev Blocked Svc', type: 'API' });
+  assert.equal(devSvcRes.status, 403);
+
+  const devDepRes = await request(app)
+    .post('/api/deployments')
+    .set('Authorization', `Bearer ${developerToken}`)
+    .send({ service: existingServiceId, version: '1.0.0', environment: 'Staging' });
+  assert.equal(devDepRes.status, 403);
+
+  // DevOps Engineer can create services, cannot delete services (Admin-only)
+  const opsSvcRes = await request(app)
+    .post('/api/services')
+    .set('Authorization', `Bearer ${devopsToken}`)
+    .send({ name: 'Ops Temp Service', type: 'Worker', environment: 'Staging' });
+  assert.equal(opsSvcRes.status, 201);
+  const opsSvcId = opsSvcRes.body.data._id;
+
+  const opsDelRes = await request(app)
+    .delete(`/api/services/${opsSvcId}`)
+    .set('Authorization', `Bearer ${devopsToken}`);
+  assert.equal(opsDelRes.status, 403);
+
+  await request(app)
+    .delete(`/api/services/${opsSvcId}`)
+    .set('Authorization', `Bearer ${adminToken}`);
+
+  // Last-Admin demotion guard
+  const demoteRes = await request(app)
+    .put(`/api/team/${adminUserId}/role`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ role: 'Developer' });
+  assert.equal(demoteRes.status, 400);
+
+  // Settings profile & password update on test-registered user
+  const regLogin = await request(app).post('/api/auth/login').send({
+    email: 'developer@nexus.dev',
+    password: 'Password123!',
+  });
+  const token = regLogin.body.data.token;
+  const origName = regLogin.body.data.user.name;
+
+  const profRes = await request(app)
+    .put('/api/settings/profile')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ name: 'Marcus Updated', phone: '+1 555 123 4567' });
+  assert.equal(profRes.status, 200);
+  assert.equal(profRes.body.data.name, 'Marcus Updated');
+  assert.equal(profRes.body.data.phone, '+1 555 123 4567');
+
+  const restoreRes = await request(app)
+    .put('/api/settings/profile')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ name: origName, phone: '' });
+  assert.equal(restoreRes.status, 200);
+
+  const pwRes = await request(app)
+    .put('/api/settings/password')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ currentPassword: 'Password123!', newPassword: 'NewPassword123!' });
+  assert.equal(pwRes.status, 200);
+
+  const restorePwRes = await request(app)
+    .put('/api/settings/password')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ currentPassword: 'NewPassword123!', newPassword: 'Password123!' });
+  assert.equal(restorePwRes.status, 200);
 });
 
 test('Dashboard, Analytics, Infrastructure, Activity, Team, Metrics, and Notifications endpoints succeed', async () => {

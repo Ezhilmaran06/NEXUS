@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { toast } from 'react-hot-toast';
-import { CheckCircle2, Clock3, FileText, Plus, Rocket, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock3, FileText, Plus, Rocket, RotateCcw, XCircle } from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useSocketEvent } from '../context/SocketContext';
@@ -86,6 +86,19 @@ export default function DeploymentsPage() {
     }
   };
 
+  const triggerRollback = async (deployment) => {
+    if (!window.confirm(`Roll back ${deployment.service?.name || 'service'} v${deployment.version}?`)) {
+      return;
+    }
+    try {
+      await api.post(`/deployments/${deployment._id}/rollback`);
+      toast.success(`Rollback created for v${deployment.version}`);
+      loadDeployments();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Could not roll back deployment');
+    }
+  };
+
   return (
     <>
       <PageHead
@@ -139,6 +152,7 @@ export default function DeploymentsPage() {
                   <h3>{d.service?.name || 'Service'}</h3>
                   <p>
                     v{d.version} · {d.environment} · {d.initiator?.name || 'System'}
+                    {d.rollbackOf?.version ? ` · Rollback of v${d.rollbackOf.version}` : ''}
                   </p>
                 </div>
                 <Status value={d.status} />
@@ -174,6 +188,16 @@ export default function DeploymentsPage() {
                   >
                     <FileText size={13} /> Logs
                   </button>
+                  {canManage && !['Rolled Back', 'Queued'].includes(d.status) && !d.rollbackOf && (
+                    <button
+                      type="button"
+                      className="secondary small-btn"
+                      onClick={() => triggerRollback(d)}
+                      title="Record rollback deployment"
+                    >
+                      <RotateCcw size={13} /> Rollback
+                    </button>
+                  )}
                   {canManage && (
                     <select
                       className="inline-select"

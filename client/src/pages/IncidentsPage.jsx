@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import { CheckCircle2, Eye, MessageSquare, Plus, Search, Trash2 } from 'lucide-react';
+import { CheckCircle2, Download, Eye, MessageSquare, Plus, Save, Search, Trash2 } from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useSocketEvent } from '../context/SocketContext';
@@ -9,6 +9,59 @@ import { Empty, ErrorState, Modal, PageHead, Severity } from '../components/UI';
 
 const SEVERITIES = ['Critical', 'High', 'Medium', 'Low'];
 const STATUSES = ['Open', 'Investigating', 'Identified', 'Resolved', 'Closed'];
+
+function escapeCsv(value) {
+  const str = String(value ?? '');
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function InvestigationNotesForm({ incident, onSave }) {
+  const [rootCause, setRootCause] = useState(incident.rootCause || '');
+  const [resolutionNotes, setResolutionNotes] = useState(incident.resolutionNotes || '');
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSave(incident._id, {
+        rootCause: rootCause.trim(),
+        resolutionNotes: resolutionNotes.trim(),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form className="form-grid" style={{ marginBottom: 16 }} onSubmit={handleSave}>
+      <label>
+        Root cause
+        <input
+          value={rootCause}
+          onChange={(e) => setRootCause(e.target.value)}
+          placeholder="Document root cause..."
+        />
+      </label>
+      <label>
+        Resolution notes
+        <input
+          value={resolutionNotes}
+          onChange={(e) => setResolutionNotes(e.target.value)}
+          placeholder="Document mitigation..."
+        />
+      </label>
+      <div className="modal-actions span-2">
+        <button type="submit" className="secondary small-btn" disabled={saving}>
+          <Save size={13} /> {saving ? 'Saving...' : 'Save investigation notes'}
+        </button>
+      </div>
+    </form>
+  );
+}
 
 export default function IncidentsPage() {
   const { user } = useAuth();
@@ -162,17 +215,64 @@ export default function IncidentsPage() {
     }
   };
 
+  const exportCsv = () => {
+    if (!items.length) {
+      toast.error('No incidents to export');
+      return;
+    }
+    const headers = [
+      'ID',
+      'Title',
+      'Service',
+      'Severity',
+      'Status',
+      'Assignee',
+      'RootCause',
+      'ResolutionNotes',
+      'UpdatedAt',
+    ];
+    const rows = items.map((i) =>
+      [
+        i._id,
+        i.title,
+        i.service?.name || 'Platform',
+        i.severity,
+        i.status,
+        i.assignedTo?.name || 'Unassigned',
+        i.rootCause || '',
+        i.resolutionNotes || '',
+        new Date(i.updatedAt).toISOString(),
+      ]
+        .map(escapeCsv)
+        .join(',')
+    );
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nexus-incidents-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${items.length} incident(s) to CSV`);
+  };
+
   return (
     <>
       <PageHead
         title="Incidents"
         caption="Detect, investigate and resolve operational events"
         action={
-          canMutate && (
-            <button type="button" className="primary" onClick={() => setShowCreate(true)}>
-              <Plus size={16} /> Create incident
+          <div className="row-actions">
+            <button type="button" className="secondary" onClick={exportCsv}>
+              <Download size={15} /> Export CSV
             </button>
-          )
+            {canMutate && (
+              <button type="button" className="primary" onClick={() => setShowCreate(true)}>
+                <Plus size={16} /> Create incident
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -407,34 +507,11 @@ export default function IncidentsPage() {
           </p>
 
           {canMutate && (
-            <div className="form-grid" style={{ marginBottom: 16 }}>
-              <label>
-                Root cause
-                <input
-                  defaultValue={selected.rootCause || ''}
-                  key={`rc-${selected._id}-${selected.updatedAt}`}
-                  onBlur={(e) => {
-                    if (e.target.value !== (selected.rootCause || '')) {
-                      updateIncident(selected._id, { rootCause: e.target.value });
-                    }
-                  }}
-                  placeholder="Document root cause..."
-                />
-              </label>
-              <label>
-                Resolution notes
-                <input
-                  defaultValue={selected.resolutionNotes || ''}
-                  key={`rn-${selected._id}-${selected.updatedAt}`}
-                  onBlur={(e) => {
-                    if (e.target.value !== (selected.resolutionNotes || '')) {
-                      updateIncident(selected._id, { resolutionNotes: e.target.value });
-                    }
-                  }}
-                  placeholder="Document mitigation..."
-                />
-              </label>
-            </div>
+            <InvestigationNotesForm
+              key={`inv-${selected._id}-${selected.updatedAt}`}
+              incident={selected}
+              onSave={updateIncident}
+            />
           )}
 
           <div className="comments-section">

@@ -51,6 +51,7 @@ router.get('/', async (req, res, next) => {
     const items = await Deployment.find(query)
       .populate('service', 'name type environment')
       .populate('initiator', 'name role')
+      .populate('rollbackOf', 'version status')
       .sort('-createdAt')
       .limit(50);
 
@@ -93,6 +94,7 @@ router.post(
       await item.populate([
         { path: 'service', select: 'name type environment' },
         { path: 'initiator', select: 'name role' },
+        { path: 'rollbackOf', select: 'version status' },
       ]);
 
       await Activity.create({
@@ -124,7 +126,8 @@ router.get('/:id', async (req, res, next) => {
   try {
     const item = await Deployment.findById(req.params.id)
       .populate('service', 'name type environment')
-      .populate('initiator', 'name role');
+      .populate('initiator', 'name role')
+      .populate('rollbackOf', 'version status');
 
     if (!item) {
       return res.status(404).json({ success: false, message: 'Deployment not found' });
@@ -157,6 +160,7 @@ router.put('/:id', authorize('Admin', 'DevOps Engineer'), async (req, res, next)
     await item.populate([
       { path: 'service', select: 'name type environment' },
       { path: 'initiator', select: 'name role' },
+      { path: 'rollbackOf', select: 'version status' },
     ]);
 
     await Activity.create({
@@ -169,6 +173,70 @@ router.put('/:id', authorize('Admin', 'DevOps Engineer'), async (req, res, next)
 
     sockets.emit('deployment.status.changed', { deployment: item });
     res.json({ success: true, data: item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/rollback', authorize('Admin', 'DevOps Engineer'), async (req, res, next) => {
+  try {
+    const target = await Deployment.findById(req.params.id).populate('service', 'name type environment');
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'Deployment not found' });
+    }
+    if (target.status === 'Rolled Back') {
+      return res.status(400).json({ success: false, message: 'Deployment is already rolled back' });
+    }
+
+    target.status = 'Rolled Back';
+    target.stages = buildStagesForStatus('Rolled Back');
+    target.logs.push({
+      message: `Rollback triggered by ${req.user.name}`,
+      level: 'warn',
+    });
+    await target.save();
+
+    const rollbackVersion = `${target.version}-rb`;
+    const rollbackItem = await Deployment.create({
+      service: target.service?._id || target.service,
+      version: rollbackVersion,
+      environment: target.environment,
+      status: 'Successful',
+      initiator: req.user._id,
+      rollbackOf: target._id,
+      stages: buildStagesForStatus('Successful'),
+      logs: [
+        { message: `Rollback deployment initiated from v${target.version}`, level: 'warn' },
+        { message: `Service restored cleanly by ${req.user.name}`, level: 'info' },
+      ],
+    });
+
+    await rollbackItem.populate([
+      { path: 'service', select: 'name type environment' },
+      { path: 'initiator', select: 'name role' },
+      { path: 'rollbackOf', select: 'version status' },
+    ]);
+
+    await Activity.create({
+      user: req.user._id,
+      action: 'Deployment Rolled Back',
+      description: `${target.service?.name || 'Service'} v${target.version} rolled back (${rollbackVersion})`,
+      entityType: 'Deployment',
+      entityId: rollbackItem._id,
+    });
+
+    const notification = await Notification.create({
+      user: req.user._id,
+      title: 'Deployment rollback completed',
+      message: `${target.service?.name || 'Service'} v${target.version} -> ${rollbackVersion}`,
+      type: 'deployment',
+      link: '/deployments',
+    });
+
+    sockets.emitToUser(req.user._id, 'notification.created', { notification });
+    sockets.emit('deployment.status.changed', { deployment: rollbackItem });
+
+    res.status(201).json({ success: true, data: rollbackItem });
   } catch (err) {
     next(err);
   }
